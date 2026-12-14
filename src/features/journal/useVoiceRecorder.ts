@@ -14,12 +14,17 @@ interface VoiceRecorderState {
   resetRecording: () => void;
 }
 
-function getSupportedMimeType(): string {
+function getSupportedMimeType(): string | null {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return null;
+  }
+
   const candidates = [
     'audio/webm;codecs=opus',
     'audio/webm',
     'audio/mp4',
     'audio/ogg;codecs=opus',
+    'audio/ogg',
   ];
 
   for (const mimeType of candidates) {
@@ -28,7 +33,7 @@ function getSupportedMimeType(): string {
     }
   }
 
-  return 'audio/webm';
+  return null;
 }
 
 export function useVoiceRecorder(): VoiceRecorderState {
@@ -74,7 +79,9 @@ export function useVoiceRecorder(): VoiceRecorderState {
 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mimeType = getSupportedMimeType();
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
 
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
@@ -92,7 +99,8 @@ export function useVoiceRecorder(): VoiceRecorderState {
           return;
         }
 
-        const blob = new Blob(chunksRef.current, { type: mimeType });
+        const resolvedType = mimeType || recorder.mimeType || chunksRef.current[0]?.type || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: resolvedType });
         setAudioBlob(blob);
         setStatus('idle');
       };

@@ -4,9 +4,10 @@ import { EventEmitter } from 'node:events';
 import dns from 'node:dns/promises';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
-const { mockVerifyFirebaseToken, mockCheckRateLimit } = vi.hoisted(() => ({
+const { mockVerifyFirebaseToken, mockCheckRateLimit, mockTranscriptionsCreate } = vi.hoisted(() => ({
   mockVerifyFirebaseToken: vi.fn(),
   mockCheckRateLimit: vi.fn().mockResolvedValue(true),
+  mockTranscriptionsCreate: vi.fn(),
 }));
 
 vi.mock('../../api/_lib/verifyToken.js', () => ({
@@ -16,6 +17,24 @@ vi.mock('../../api/_lib/verifyToken.js', () => ({
 vi.mock('../../api/_lib/ratelimit.js', () => ({
   checkRateLimit: mockCheckRateLimit,
 }));
+
+vi.mock('groq-sdk', () => {
+  class GroqMock {
+    audio = {
+      transcriptions: {
+        create: mockTranscriptionsCreate,
+      },
+    };
+  }
+  return {
+    default: GroqMock,
+    toFile: vi.fn(async (buf: Buffer, name: string, opts?: { type?: string }) => ({
+      name,
+      type: opts?.type,
+      size: buf.length,
+    })),
+  };
+});
 
 import { isPrivateOrReservedIp, validateSafeImageUrl } from '../../api/_lib/ssrf.js';
 import { authenticateRequest, verifyCronSecret } from '../../api/_lib/auth.js';
@@ -169,6 +188,12 @@ describe('API Security: Zod schemas and multipart audio validation', () => {
 
     expect(generateDiscoverBodySchema.safeParse({ entries: [] }).success).toBe(false);
     expect(generateDiscoverBodySchema.safeParse({ entries: [{ transcript: 'Entreno hoy' }] }).success).toBe(true);
+    expect(
+      generateDiscoverBodySchema.safeParse({
+        entries: [{ transcript: 'Entreno hoy', summary: null, energy: null, mood: null }],
+        userProfile: { name: null, gender: null, birthDate: null, age: null, personalContext: null },
+      }).success,
+    ).toBe(true);
 
     expect(generateInsightsBodySchema.safeParse({ entries: [] }).success).toBe(false);
     expect(generateInsightsBodySchema.safeParse({ entries: [{ summary: 'Buena semana' }] }).success).toBe(true);
@@ -208,6 +233,35 @@ describe('API Security: Zod schemas and multipart audio validation', () => {
       expect(validWebm.data.mimeType).toBe('audio/webm');
       expect(validWebm.data.extension).toBe('webm');
       expect(validWebm.data.buffer.length).toBe(200);
+    }
+
+    const webmMagicPrefix = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).toString('latin1');
+    const octetWebm = extractAudioFromMultipart(
+      Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\n` +
+            `Content-Disposition: form-data; name="audio"; filename="recording.webm"\r\n` +
+            `Content-Type: application/octet-stream\r\n\r\n`,
+        ),
+        Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
+        Buffer.alloc(150, 1),
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+      boundary,
+    );
+    expect(octetWebm.ok).toBe(true);
+    if (octetWebm.ok) {
+      expect(octetWebm.data.mimeType).toBe('audio/webm');
+    }
+    void webmMagicPrefix;
+
+    const octetHtml = extractAudioFromMultipart(
+      buildMultipart('application/octet-stream', '<script>alert(1)</script>'.repeat(10)),
+      boundary,
+    );
+    expect(octetHtml.ok).toBe(false);
+    if (!octetHtml.ok) {
+      expect(octetHtml.status).toBe(415);
     }
   });
 });
@@ -277,6 +331,52 @@ describe('API Security: transcribeAudio & proxy-image handlers', () => {
 
     await transcribeHandler(req, res);
     expect(res.getStatus()).toBe(401);
+  });
+
+  it('pauses and transcribes valid multipart audio streams after async auth', async () => {
+    process.env.GROQ_API_KEY = 'test-groq-key';
+    mockVerifyFirebaseToken.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      return { uid: 'user-123' };
+    });
+    mockCheckRateLimit.mockResolvedValue(true);
+    mockTranscriptionsCreate.mockResolvedValue({ text: 'Hoy corrí 10 km suave.' });
+
+    const { default: transcribeHandler } = await import('../../api/transcribeAudio.js');
+    const boundary = '----WebKitFormBoundaryLiveTest';
+    const payload = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="audio"; filename="recording.webm"\r\n` +
+          `Content-Type: audio/webm;codecs=opus\r\n\r\n`,
+      ),
+      Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
+      Buffer.alloc(200, 7),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+
+    const req = new EventEmitter() as unknown as VercelRequest;
+    req.method = 'POST';
+    req.headers = {
+      authorization: 'Bearer valid-jwt',
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    };
+    const pauseSpy = vi.fn(() => req);
+    const resumeSpy = vi.fn(() => {
+      req.emit('data', payload);
+      req.emit('end');
+      return req;
+    });
+    req.pause = pauseSpy;
+    req.resume = resumeSpy;
+
+    const res = createMockRes();
+    await transcribeHandler(req, res);
+
+    expect(pauseSpy).toHaveBeenCalledOnce();
+    expect(resumeSpy).toHaveBeenCalledOnce();
+    expect(res.getStatus()).toBe(200);
+    expect(res.getBody()).toEqual({ transcript: 'Hoy corrí 10 km suave.' });
   });
 
   it('blocks SSRF attempts in proxy-image handler', async () => {

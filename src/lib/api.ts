@@ -30,7 +30,12 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 export async function transcribeAudio(audioBlob: Blob): Promise<string> {
   const headers = await getAuthHeaders();
   const formData = new FormData();
-  formData.append('audio', audioBlob);
+  const ext = audioBlob.type.includes('mp4')
+    ? 'mp4'
+    : audioBlob.type.includes('ogg')
+      ? 'ogg'
+      : 'webm';
+  formData.append('audio', audioBlob, `recording.${ext}`);
 
   const response = await fetch(`${API_BASE_URL}/transcribeAudio`, {
     method: 'POST',

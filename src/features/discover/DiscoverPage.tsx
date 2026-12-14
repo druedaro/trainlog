@@ -233,19 +233,32 @@ export function DiscoverPage() {
     if (!user) return;
     try {
       const cats = ['training', 'nutrition', 'mindset', 'recovery', 'general'];
-      const promises = cats.map(cat => generateExplore(cat));
-      const results = await Promise.all(promises);
-      const newArticles = results.flatMap(r => r.articles) as DiscoverArticle[];
-      
-      const docToSave: DiscoverDocument = {
-        articles: newArticles,
-        updatedAt: Date.now(),
-      };
-      await saveExploreArticles(user.uid, docToSave);
-      setExploreArticles(sortArticles(docToSave.articles));
-      setExploreUpdatedAt(docToSave.updatedAt);
-    } catch (e) {
-      
+      const settled = await Promise.allSettled(cats.map((cat) => generateExplore(cat)));
+      const updatedByCategory = new Map<string, DiscoverArticle[]>();
+
+      settled.forEach((res, idx) => {
+        if (res.status === 'fulfilled') {
+          const cat = cats[idx]!;
+          updatedByCategory.set(cat, res.value.articles as DiscoverArticle[]);
+        }
+      });
+
+      if (updatedByCategory.size === 0) return;
+
+      setExploreArticles((prevExplore) => {
+        const preserved = prevExplore.filter((a) => !updatedByCategory.has(a.category));
+        const merged = [...Array.from(updatedByCategory.values()).flat(), ...preserved];
+        const now = Date.now();
+        const docToSave: DiscoverDocument = {
+          articles: merged,
+          updatedAt: now,
+        };
+        saveExploreArticles(user.uid, docToSave).catch(() => {});
+        setExploreUpdatedAt(now);
+        return sortArticles(merged);
+      });
+    } catch {
+      // Keep cached explore articles if background refresh fails
     }
   }, [user]);
 
@@ -378,7 +391,7 @@ export function DiscoverPage() {
   const handleArticleClick = async (article: DiscoverArticle) => {
     setSelectedArticle(article);
     
-    if (!article.isRead && activeTab === 'explore' && user) {
+    if (!article.isRead && activeTab === 'foryou' && user) {
       
       setArticles(prev => prev.map(a => a.id === article.id ? { ...a, isRead: true } : a));
       await markArticleAsRead(user.uid, article.id).catch(() => {});

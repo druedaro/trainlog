@@ -3,11 +3,11 @@ import { sanitizePII } from './sanitize.js';
 
 export const userProfileContextSchema = z
   .object({
-    name: z.string().trim().max(100).optional(),
-    gender: z.string().trim().max(40).optional(),
-    birthDate: z.string().trim().max(32).optional(),
-    age: z.number().int().min(13).max(120).optional(),
-    personalContext: z.string().trim().max(500).optional(),
+    name: z.string().trim().max(100).nullish(),
+    gender: z.string().trim().max(40).nullish(),
+    birthDate: z.string().trim().max(64).nullish(),
+    age: z.number().min(13).max(120).transform((n) => Math.round(n)).nullish().catch(undefined),
+    personalContext: z.string().trim().max(500).nullish(),
   })
   .optional()
   .nullable();
@@ -16,25 +16,25 @@ export type UserProfileContext = z.infer<typeof userProfileContextSchema>;
 
 const entryAnalysisInputSchema = z
   .object({
-    summary: z.string().max(2000).optional(),
-    themes: z.array(z.string().max(100)).max(20).optional(),
-    perceivedEnergy: z.string().max(30).nullable().optional(),
-    perceivedMood: z.string().max(30).nullable().optional(),
-    activities: z.array(z.string().max(100)).max(20).optional(),
-    reflectionPrompt: z.string().max(1000).nullable().optional(),
+    summary: z.string().max(4000).nullish(),
+    themes: z.array(z.string().max(100)).max(20).nullish(),
+    perceivedEnergy: z.string().max(30).nullish(),
+    perceivedMood: z.string().max(30).nullish(),
+    activities: z.array(z.string().max(100)).max(20).nullish(),
+    reflectionPrompt: z.string().max(1000).nullish(),
   })
-  .optional();
+  .nullish();
 
 export const entryInputSchema = z.object({
-  id: z.string().max(128).optional(),
-  transcript: z.string().max(10000).optional(),
-  summary: z.string().max(2000).optional(),
-  themes: z.array(z.string().max(100)).max(20).optional(),
-  activities: z.array(z.string().max(100)).max(20).optional(),
-  energy: z.string().max(30).nullable().optional(),
-  mood: z.string().max(30).nullable().optional(),
-  date: z.string().max(64).optional(),
-  createdAt: z.union([z.string().max(64), z.number()]).optional(),
+  id: z.string().max(128).nullish(),
+  transcript: z.string().max(20000).nullish(),
+  summary: z.string().max(4000).nullish(),
+  themes: z.array(z.string().max(100)).max(20).nullish(),
+  activities: z.array(z.string().max(100)).max(20).nullish(),
+  energy: z.string().max(30).nullish(),
+  mood: z.string().max(30).nullish(),
+  date: z.string().max(64).nullish(),
+  createdAt: z.union([z.string().max(64), z.number()]).nullish(),
   analysis: entryAnalysisInputSchema,
 });
 

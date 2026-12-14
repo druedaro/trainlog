@@ -3,8 +3,6 @@ import Groq from 'groq-sdk';
 import { z } from 'zod';
 import { authenticateRequest } from './_lib/auth.js';
 
-const GROQ_API_KEY = process.env.GROQ_API_KEY;
-
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_MULTIPART_BYTES = MAX_AUDIO_BYTES + 64 * 1024;
 const MIN_AUDIO_BYTES = 100;
@@ -12,14 +10,21 @@ const MIN_AUDIO_BYTES = 100;
 const ALLOWED_AUDIO_MIME_TO_EXT = {
   'audio/webm': 'webm',
   'video/webm': 'webm',
+  'audio/x-matroska': 'webm',
   'audio/mp4': 'mp4',
+  'video/mp4': 'mp4',
   'audio/m4a': 'm4a',
   'audio/x-m4a': 'm4a',
+  'audio/aac': 'm4a',
+  'audio/x-aac': 'm4a',
   'audio/ogg': 'ogg',
+  'audio/opus': 'ogg',
   'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
   'audio/mpga': 'mp3',
   'audio/wav': 'wav',
   'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
   'audio/flac': 'flac',
 } as const;
 
@@ -41,12 +46,49 @@ interface ExtractedAudioPart {
   extension: string;
 }
 
+function detectAudioMimeFromBytes(buf: Buffer): AllowedAudioMime | null {
+  if (buf.length < 4) return null;
+  // WebM / Matroska EBML header
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return 'audio/webm';
+  }
+  // Ogg container
+  if (buf.subarray(0, 4).toString('ascii') === 'OggS') {
+    return 'audio/ogg';
+  }
+  // WAV / RIFF
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF') {
+    return 'audio/wav';
+  }
+  // FLAC
+  if (buf.subarray(0, 4).toString('ascii') === 'fLaC') {
+    return 'audio/flac';
+  }
+  // MP4 / M4A ftyp box at offset 4
+  if (buf.length >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return 'audio/mp4';
+  }
+  // MP3 ID3 tag or MPEG frame sync
+  if (
+    buf.subarray(0, 3).toString('ascii') === 'ID3' ||
+    (buf[0] === 0xff && ((buf[1] ?? 0) & 0xe0) === 0xe0)
+  ) {
+    return 'audio/mpeg';
+  }
+  return null;
+}
+
 export default async function handler(
   request: VercelRequest,
   response: VercelResponse,
 ) {
   if (request.method !== 'POST') {
     return response.status(405).json({ error: 'Method not allowed.' });
+  }
+
+  // Pause stream synchronously before async auth/rate-limit calls so chunks aren't missed
+  if (typeof request.pause === 'function') {
+    request.pause();
   }
 
   const decodedToken = await authenticateRequest(request, response, {
@@ -56,7 +98,8 @@ export default async function handler(
   });
   if (!decodedToken) return;
 
-  if (!GROQ_API_KEY) {
+  const groqApiKey = process.env.GROQ_API_KEY;
+  if (!groqApiKey) {
     return response.status(500).json({ error: 'Transcription service is not configured.' });
   }
 
@@ -82,32 +125,52 @@ export default async function handler(
       return response.status(400).json({ error: 'Invalid multipart boundary.' });
     }
 
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
+    let body: Buffer;
+    if (Buffer.isBuffer(request.body)) {
+      body = request.body;
+    } else if (typeof request.body === 'string' && request.body.length > 0) {
+      body = Buffer.from(request.body, 'latin1');
+    } else if ((request as { readableEnded?: boolean }).readableEnded) {
+      return response.status(400).json({ error: 'No audio data received.' });
+    } else {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
 
-    await new Promise<void>((resolve, reject) => {
-      let rejected = false;
-      request.on('data', (chunk: Buffer) => {
-        totalBytes += chunk.length;
-        if (totalBytes > MAX_MULTIPART_BYTES) {
-          if (!rejected) {
-            rejected = true;
-            reject(new Error('PAYLOAD_TOO_LARGE'));
-            request.destroy();
+      await new Promise<void>((resolve, reject) => {
+        let rejected = false;
+        request.on('data', (chunk: Buffer | Uint8Array | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > MAX_MULTIPART_BYTES) {
+            if (!rejected) {
+              rejected = true;
+              reject(new Error('PAYLOAD_TOO_LARGE'));
+              if (typeof request.destroy === 'function') {
+                request.destroy();
+              }
+            }
+            return;
           }
-          return;
+          chunks.push(buf);
+        });
+        request.on('end', () => {
+          if (!rejected) resolve();
+        });
+        request.on('error', (err) => {
+          if (!rejected) reject(err);
+        });
+        if (typeof request.resume === 'function') {
+          request.resume();
         }
-        chunks.push(chunk);
       });
-      request.on('end', () => {
-        if (!rejected) resolve();
-      });
-      request.on('error', (err) => {
-        if (!rejected) reject(err);
-      });
-    });
 
-    const body = Buffer.concat(chunks, totalBytes);
+      body = Buffer.concat(chunks, totalBytes);
+    }
+
+    if (body.length > MAX_MULTIPART_BYTES) {
+      return response.status(413).json({ error: 'Audio file exceeds maximum allowed size (10 MB).' });
+    }
+
     if (body.length === 0) {
       return response.status(400).json({ error: 'No audio data received.' });
     }
@@ -127,7 +190,7 @@ export default async function handler(
       return response.status(413).json({ error: 'Audio file exceeds maximum allowed size (10 MB).' });
     }
 
-    const groq = new Groq({ apiKey: GROQ_API_KEY });
+    const groq = new Groq({ apiKey: groqApiKey });
     const { toFile } = await import('groq-sdk');
     const audioFile = await toFile(audioBuffer, `recording.${extension}`, { type: mimeType });
 
@@ -151,6 +214,7 @@ export default async function handler(
     if (error instanceof Error && error.message === 'PAYLOAD_TOO_LARGE') {
       return response.status(413).json({ error: 'Audio file exceeds maximum allowed size (10 MB).' });
     }
+    console.error('transcribeAudio failed:', error instanceof Error ? error.message : 'unknown');
     return response.status(500).json({ error: 'Transcription failed. Please try again.' });
   }
 }
@@ -176,11 +240,26 @@ export function extractAudioFromMultipart(
     if (headerEndIndex !== -1) {
       const headerStr = part.subarray(0, headerEndIndex).toString('utf-8');
       if (headerStr.includes('filename=')) {
+        let fileData = part.subarray(headerEndIndex + 4);
+        if (
+          endBoundaryIndex !== -1 &&
+          fileData.length >= 2 &&
+          fileData[fileData.length - 2] === 13 &&
+          fileData[fileData.length - 1] === 10
+        ) {
+          fileData = fileData.subarray(0, fileData.length - 2);
+        }
+
         const contentTypeMatch = headerStr.match(/content-type:\s*([^\r\n]+)/i);
         const rawPartMime = contentTypeMatch?.[1]?.split(';')[0]?.trim().toLowerCase() ?? '';
         const validatedMime = allowedMimeSchema.safeParse(rawPartMime);
 
-        if (!validatedMime.success) {
+        let mimeType: AllowedAudioMime | null = validatedMime.success ? validatedMime.data : null;
+        if (!mimeType && (rawPartMime === '' || rawPartMime === 'application/octet-stream')) {
+          mimeType = detectAudioMimeFromBytes(fileData);
+        }
+
+        if (!mimeType) {
           return {
             ok: false,
             status: 415,
@@ -188,23 +267,6 @@ export function extractAudioFromMultipart(
           };
         }
 
-        let fileData = part.subarray(headerEndIndex + 4);
-        if (
-          fileData.length >= 2 &&
-          fileData[fileData.length - 2] === 13 &&
-          fileData[fileData.length - 1] === 10
-        ) {
-          fileData = fileData.subarray(0, fileData.length - 2);
-        }
-        if (
-          fileData.length >= 2 &&
-          fileData[fileData.length - 2] === 45 &&
-          fileData[fileData.length - 1] === 45
-        ) {
-          fileData = fileData.subarray(0, fileData.length - 2);
-        }
-
-        const mimeType = validatedMime.data;
         return {
           ok: true,
           data: {
