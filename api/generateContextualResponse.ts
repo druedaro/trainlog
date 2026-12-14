@@ -1,6 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Groq from 'groq-sdk';
 import { z } from 'zod';
+import { authenticateRequest } from './_lib/auth.js';
+import {
+  formatUserProfileContext,
+  generateContextualResponseBodySchema,
+  isSafeHttpsUrl,
+  sanitizeEntryForPrompt,
+} from './_lib/schemas.js';
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
@@ -37,52 +44,28 @@ export default async function handler(
     return response.status(405).json({ error: 'Method not allowed.' });
   }
 
-  const authHeader = request.headers.authorization;
-
-  if (!authHeader?.startsWith('Bearer ')) {
-    return response.status(401).json({ error: 'Authentication required.' });
-  }
-
-  const { verifyFirebaseToken } = await import('./_lib/verifyToken.js');
-  const decodedToken = await verifyFirebaseToken(authHeader.split('Bearer ')[1] ?? '');
-
-  if (!decodedToken) {
-    return response.status(401).json({ error: 'Unauthorized' });
-  }
-
-  const { checkRateLimit } = await import('./_lib/ratelimit.js');
-  const isAllowed = await checkRateLimit(decodedToken.uid);
-  if (!isAllowed) {
-    return response.status(429).json({ error: 'Too many requests. Please try again later.' });
-  }
+  const decodedToken = await authenticateRequest(request, response);
+  if (!decodedToken) return;
 
   if (!GROQ_API_KEY) {
     return response.status(500).json({ error: 'Analysis service is not configured.' });
   }
 
-  const { currentEntry, recentEntries, userProfile } = request.body as any;
-
-  if (!currentEntry) {
-    return response.status(400).json({ error: 'currentEntry is required.' });
+  const parsedBody = generateContextualResponseBodySchema.safeParse(request.body);
+  if (!parsedBody.success) {
+    return response.status(400).json({ error: 'Invalid request payload.' });
   }
 
-  let userContext = '';
-  if (userProfile) {
-    userContext = `\nUser Profile:\n- Name: ${userProfile.name}\n- Gender: ${userProfile.gender}`;
-    if (userProfile.birthDate) {
-      const age = Math.floor((Date.now() - new Date(userProfile.birthDate).getTime()) / (365.25 * 24 * 60 * 60 * 1000));
-      userContext += `\n- Age: ${age}`;
-    }
-  }
-
+  const { currentEntry, recentEntries, userProfile } = parsedBody.data;
+  const userContext = formatUserProfileContext(userProfile);
   const dynamicSystemPrompt = SYSTEM_PROMPT + userContext;
 
   try {
     const groq = new Groq({ apiKey: GROQ_API_KEY });
     
     const payload = JSON.stringify({
-      currentEntry,
-      recentEntries: Array.isArray(recentEntries) ? recentEntries : [],
+      currentEntry: sanitizeEntryForPrompt(currentEntry),
+      recentEntries: recentEntries.map(sanitizeEntryForPrompt),
     }, null, 2);
 
     
@@ -125,12 +108,17 @@ export default async function handler(
       
       const fetchPromises = recommendedExercises.map(async (exercise) => {
         try {
-          const res = await fetch(`https://oss.exercisedb.dev/api/v1/exercises/search?search=${encodeURIComponent(exercise)}&threshold=0.5`);
+          const res = await fetch(
+            `https://oss.exercisedb.dev/api/v1/exercises/search?search=${encodeURIComponent(exercise)}&threshold=0.5`,
+            { signal: AbortSignal.timeout(3000) },
+          );
           if (res.ok) {
             const json = await res.json() as any;
             if (json.success && json.data && json.data.length > 0) {
               const exerciseData = json.data[0];
-              return `\n**${exerciseData.name}**\n![${exerciseData.name}](${exerciseData.gifUrl})\n`;
+              if (isSafeHttpsUrl(exerciseData.gifUrl)) {
+                return `\n**${exerciseData.name}**\n![${exerciseData.name}](${exerciseData.gifUrl})\n`;
+              }
             }
           }
         } catch (e) {

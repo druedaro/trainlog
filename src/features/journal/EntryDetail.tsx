@@ -15,7 +15,7 @@ import {
 } from '@/lib/firestore';
 import { generateContextualResponse } from '@/lib/api';
 import type { JournalEntry } from '@/types/entry';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from '@/components/SafeMarkdown';
 
 
 const getEmpatheticPhrase = (mood: string | null) => {
@@ -211,7 +211,7 @@ export function EntryDetail() {
                 </h3>
               </div>
               <div className="text-sm font-medium leading-relaxed text-foreground">
-                <ReactMarkdown
+                <SafeMarkdown
                   components={{
                     p: ({ node, ...props }) => <p className="mb-2 last:mb-0" {...props} />,
                     ul: ({ node, ...props }) => (
@@ -226,7 +226,7 @@ export function EntryDetail() {
                   }}
                 >
                   {contextualResponse}
-                </ReactMarkdown>
+                </SafeMarkdown>
               </div>
             </div>
           )}

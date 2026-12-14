@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Activity, Sparkles, AlertCircle, ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from '@/components/SafeMarkdown';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/features/auth/useAuth';
@@ -161,7 +161,7 @@ export function InsightsPage() {
 
         <main className="flex-1 space-y-6 p-5">
           <div className="prose prose-sm dark:prose-invert prose-p:leading-relaxed prose-headings:font-semibold prose-strong:text-primary max-w-none text-foreground/90">
-            <ReactMarkdown
+            <SafeMarkdown
               components={{
                 strong: ({node, ...props}) => <strong className="font-bold text-primary underline decoration-primary/40 decoration-2 underline-offset-2" {...props} />,
                 em: ({node, ...props}) => <em className="italic text-foreground/80" {...props} />,
@@ -172,7 +172,7 @@ export function InsightsPage() {
               }}
             >
               {insightsDoc.synthesis.summary.replace(/##/g, '\n\n##').replace(/\*\*\s*(.*?)\s*\*\*/g, '**$1**')}
-            </ReactMarkdown>
+            </SafeMarkdown>
           </div>
 
           <div className="rounded-2xl border border-border/40 bg-card/50 p-5 mt-6">
@@ -182,14 +182,14 @@ export function InsightsPage() {
                 <li key={i} className="flex items-start gap-3">
                   <div className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
                   <span className="text-sm leading-snug text-foreground/80">
-                    <ReactMarkdown
+                    <SafeMarkdown
                       components={{
                         strong: ({node, ...props}) => <strong className="font-bold text-primary" {...props} />,
                         p: ({node, ...props}) => <span {...props} />
                       }}
                     >
                       {highlight.replace(/\*\*\s*(.*?)\s*\*\*/g, '**$1**')}
-                    </ReactMarkdown>
+                    </SafeMarkdown>
                   </span>
                 </li>
               ))}
@@ -366,7 +366,7 @@ export function InsightsPage() {
                   <div className="rounded-2xl border border-primary/20 bg-primary/5 p-5 text-sm leading-relaxed text-foreground/90 backdrop-blur-sm cursor-pointer md:cursor-auto hover:bg-primary/10 transition-colors"
                        onClick={() => window.innerWidth < 768 && setShowFullSynthesis(true)}>
                     <div className="line-clamp-3 md:line-clamp-none mb-2 md:mb-0 prose prose-sm dark:prose-invert max-w-none">
-                      <ReactMarkdown
+                      <SafeMarkdown
                         components={{
                           strong: ({node, ...props}) => <strong className="font-bold text-primary underline decoration-primary/40 decoration-2 underline-offset-2" {...props} />,
                           em: ({node, ...props}) => <em className="italic text-foreground/80" {...props} />,
@@ -377,7 +377,7 @@ export function InsightsPage() {
                         }}
                       >
                         {insightsDoc.synthesis.summary.replace(/##/g, '\n\n##').replace(/\*\*\s*(.*?)\s*\*\*/g, '**$1**')}
-                      </ReactMarkdown>
+                      </SafeMarkdown>
                     </div>
                     <span className="text-xs font-semibold text-primary md:hidden">Leer resumen completo...</span>
                   </div>
@@ -389,14 +389,14 @@ export function InsightsPage() {
                         <li key={i} className="flex items-start gap-3">
                           <div className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
                           <span className="text-sm leading-snug text-foreground/80">
-                            <ReactMarkdown
+                            <SafeMarkdown
                               components={{
                                 strong: ({node, ...props}) => <strong className="font-bold text-primary" {...props} />,
                                 p: ({node, ...props}) => <span {...props} />
                               }}
                             >
                               {highlight.replace(/\*\*\s*(.*?)\s*\*\*/g, '**$1**')}
-                            </ReactMarkdown>
+                            </SafeMarkdown>
                           </span>
                         </li>
                       ))}

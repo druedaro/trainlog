@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Send, AlertCircle, Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
 import { toast } from 'sonner';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from '@/components/SafeMarkdown';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/features/auth/useAuth';
 import { useProfileQuery, useEntriesByDaysQuery } from '@/hooks/useQueries';
@@ -230,9 +230,9 @@ export function CoachPage() {
                 ) : (
                   <div className="relative">
                     <div className="prose prose-sm dark:prose-invert prose-p:leading-relaxed prose-p:m-0 prose-ul:my-2 prose-li:my-0.5 max-w-none break-words">
-                      <ReactMarkdown>
+                      <SafeMarkdown>
                         {msg.content}
-                      </ReactMarkdown>
+                      </SafeMarkdown>
                     </div>
                     <div className="mt-2 flex justify-end">
                       <Button

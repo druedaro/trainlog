@@ -1,6 +1,12 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Groq from 'groq-sdk';
 import { z } from 'zod';
+import { authenticateRequest } from './_lib/auth.js';
+import {
+  formatUserProfileContext,
+  generateInsightsBodySchema,
+  sanitizeEntryForPrompt,
+} from './_lib/schemas.js';
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
@@ -35,47 +41,25 @@ export default async function handler(
     return response.status(405).json({ error: 'Method not allowed.' });
   }
 
-  const authHeader = request.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
-    return response.status(401).json({ error: 'Authentication required.' });
-  }
-
-  const { verifyFirebaseToken } = await import('./_lib/verifyToken.js');
-  const decodedToken = await verifyFirebaseToken(authHeader.split('Bearer ')[1] ?? '');
-  if (!decodedToken) {
-    return response.status(401).json({ error: 'Unauthorized' });
-  }
-
-  const { checkRateLimit } = await import('./_lib/ratelimit.js');
-  const isAllowed = await checkRateLimit(decodedToken.uid);
-  if (!isAllowed) {
-    return response.status(429).json({ error: 'Too many requests. Please try again later.' });
-  }
+  const decodedToken = await authenticateRequest(request, response);
+  if (!decodedToken) return;
 
   if (!GROQ_API_KEY) {
     return response.status(500).json({ error: 'Analysis service is not configured.' });
   }
 
-  const { entries, userProfile } = request.body as any;
-  if (!entries || !Array.isArray(entries) || entries.length === 0) {
-    return response.status(400).json({ error: 'At least one entry is required.' });
+  const parsedBody = generateInsightsBodySchema.safeParse(request.body);
+  if (!parsedBody.success) {
+    return response.status(400).json({ error: 'At least one valid entry is required.' });
   }
 
-  let userContext = '';
-  if (userProfile) {
-    userContext = `\nUser Profile:\n- Name: ${userProfile.name}\n- Gender: ${userProfile.gender}`;
-    if (userProfile.birthDate) {
-      const age = Math.floor((Date.now() - new Date(userProfile.birthDate).getTime()) / (365.25 * 24 * 60 * 60 * 1000));
-      userContext += `\n- Age: ${age}`;
-    }
-    userContext += `\nAddress the user by their name.`;
-  }
-
+  const { entries, userProfile } = parsedBody.data;
+  const userContext = formatUserProfileContext(userProfile, { includeAddressInstruction: true });
   const dynamicSystemPrompt = SYSTEM_PROMPT + userContext;
 
   try {
     const groq = new Groq({ apiKey: GROQ_API_KEY });
-    const payload = JSON.stringify({ entries }, null, 2);
+    const payload = JSON.stringify({ entries: entries.map(sanitizeEntryForPrompt) }, null, 2);
 
     
     

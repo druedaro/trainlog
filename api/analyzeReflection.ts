@@ -1,6 +1,9 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Groq from 'groq-sdk';
 import { z } from 'zod';
+import { authenticateRequest } from './_lib/auth.js';
+import { analyzeReflectionBodySchema } from './_lib/schemas.js';
+import { sanitizePII } from './_lib/sanitize.js';
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
@@ -89,38 +92,19 @@ export default async function handler(
     return response.status(405).json({ error: 'Method not allowed.' });
   }
 
-  const authHeader = request.headers.authorization;
-
-  if (!authHeader?.startsWith('Bearer ')) {
-    return response.status(401).json({ error: 'Authentication required.' });
-  }
-
-  const { verifyFirebaseToken } = await import('./_lib/verifyToken.js');
-  const decodedToken = await verifyFirebaseToken(authHeader.split('Bearer ')[1] ?? '');
-
-  if (!decodedToken) {
-    return response.status(401).json({ error: 'Unauthorized' });
-  }
-
-  const { checkRateLimit } = await import('./_lib/ratelimit.js');
-  const isAllowed = await checkRateLimit(decodedToken.uid);
-  if (!isAllowed) {
-    return response.status(429).json({ error: 'Too many requests. Please try again later.' });
-  }
+  const decodedToken = await authenticateRequest(request, response);
+  if (!decodedToken) return;
 
   if (!GROQ_API_KEY) {
-
     return response.status(500).json({ error: 'Analysis service is not configured.' });
   }
 
-  const { transcript } = request.body as { transcript?: string };
-
-  if (!transcript || transcript.trim().length === 0) {
-    return response.status(400).json({ error: 'A non-empty transcript is required.' });
+  const parsedBody = analyzeReflectionBodySchema.safeParse(request.body);
+  if (!parsedBody.success) {
+    return response.status(400).json({ error: 'A non-empty transcript within the allowed length is required.' });
   }
 
-  const { sanitizePII } = await import('./_lib/sanitize.js');
-  const sanitizedTranscript = sanitizePII(transcript);
+  const sanitizedTranscript = sanitizePII(parsedBody.data.transcript);
 
   try {
     const groq = new Groq({ apiKey: GROQ_API_KEY });

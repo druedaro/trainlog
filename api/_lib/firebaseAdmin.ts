@@ -4,8 +4,9 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 
 export function initializeFirebaseAdmin() {
-  if (getApps().length > 0) {
-    return getApps()[0];
+  const existingApp = getApps()[0];
+  if (existingApp) {
+    return existingApp;
   }
 
   const serviceAccountBase64 = process.env.FIREBASE_SERVICE_ACCOUNT;

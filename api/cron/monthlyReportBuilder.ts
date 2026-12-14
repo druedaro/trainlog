@@ -1,5 +1,8 @@
 import { VercelRequest, VercelResponse } from '@vercel/node';
 import { adminDb, adminMessaging } from '../_lib/firebaseAdmin.js';
+import { verifyCronSecret } from '../_lib/auth.js';
+import { stripPromptControlChars } from '../_lib/schemas.js';
+import { sanitizePII } from '../_lib/sanitize.js';
 import { calculateStreak, getTopActivity } from '../_lib/gamification.js';
 import Groq from 'groq-sdk';
 
@@ -7,11 +10,12 @@ const GROQ_API_KEY = process.env.GROQ_API_KEY;
 const groq = GROQ_API_KEY ? new Groq({ apiKey: GROQ_API_KEY }) : null;
 
 export default async function monthlyReportBuilder(req: VercelRequest, res: VercelResponse) {
-  if (
-    process.env.CRON_SECRET &&
-    req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`
-  ) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  if (!verifyCronSecret(req, res)) {
+    return;
   }
 
   if (!groq) {
@@ -34,9 +38,11 @@ export default async function monthlyReportBuilder(req: VercelRequest, res: Verc
     for (const userDoc of usersSnapshot.docs) {
       const userId = userDoc.id;
       const userData = userDoc.data();
-      const gender = userData.gender || 'masculino';
-      const age = userData.age || 30;
-      const personalContext = userData.personalContext;
+      const gender = stripPromptControlChars(String(userData.gender || 'masculino')).slice(0, 30);
+      const age = typeof userData.age === 'number' ? userData.age : 30;
+      const personalContext = userData.personalContext
+        ? stripPromptControlChars(sanitizePII(String(userData.personalContext))).slice(0, 400)
+        : undefined;
 
       const reportRef = adminDb.collection('users').doc(userId).collection('monthlyReports').doc(prevMonthStr);
       const reportSnap = await reportRef.get();

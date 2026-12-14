@@ -1,6 +1,14 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Groq from 'groq-sdk';
 import { z } from 'zod';
+import { authenticateRequest } from './_lib/auth.js';
+import { sanitizePII } from './_lib/sanitize.js';
+import {
+  chatWithCoachBodySchema,
+  formatUserProfileContext,
+  isSafeHttpsUrl,
+  sanitizeEntryForPrompt,
+} from './_lib/schemas.js';
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
@@ -14,7 +22,8 @@ const chatResponseSchema = z.object({
 async function fetchExerciseGif(exercise: { englishName: string }): Promise<string | null> {
   try {
     const res = await fetch(
-      `https://oss.exercisedb.dev/api/v1/exercises/search?search=${encodeURIComponent(exercise.englishName)}&threshold=0.8`
+      `https://oss.exercisedb.dev/api/v1/exercises/search?search=${encodeURIComponent(exercise.englishName)}&threshold=0.8`,
+      { signal: AbortSignal.timeout(3000) },
     );
     if (res.ok) {
       const json = (await res.json()) as any;
@@ -28,7 +37,7 @@ async function fetchExerciseGif(exercise: { englishName: string }): Promise<stri
           bestMatch = json.data.find((item: any) => item.name.toLowerCase().includes(searchName));
         }
 
-        if (bestMatch) {
+        if (bestMatch && isSafeHttpsUrl(bestMatch.gifUrl)) {
           const standardName = bestMatch.name.split(' ').map((word: string) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
           return `\n**${standardName}**\n![${standardName}](${bestMatch.gifUrl})\n`;
         }
@@ -85,63 +94,38 @@ export default async function handler(
     return response.status(405).json({ error: 'Method not allowed.' });
   }
 
-  const authHeader = request.headers.authorization;
-
-  if (!authHeader?.startsWith('Bearer ')) {
-    return response.status(401).json({ error: 'Authentication required.' });
-  }
-
-  const { verifyFirebaseToken } = await import('./_lib/verifyToken.js');
-  const decodedToken = await verifyFirebaseToken(authHeader.split('Bearer ')[1] ?? '');
-
-  if (!decodedToken) {
-    return response.status(401).json({ error: 'Unauthorized' });
-  }
-
-  const { checkRateLimit } = await import('./_lib/ratelimit.js');
-  const isAllowed = await checkRateLimit(decodedToken.uid);
-  if (!isAllowed) {
-    return response.status(429).json({ error: 'Too many requests. Please try again later.' });
-  }
-
+  const decodedToken = await authenticateRequest(request, response);
+  if (!decodedToken) return;
 
   if (!GROQ_API_KEY) {
     return response.status(500).json({ error: 'Analysis service is not configured.' });
   }
 
-  const { messages, entries, userProfile } = request.body as any;
-
-  if (!messages || !Array.isArray(messages)) {
-    return response.status(400).json({ error: 'messages array is required.' });
+  const parsedBody = chatWithCoachBodySchema.safeParse(request.body);
+  if (!parsedBody.success) {
+    return response.status(400).json({ error: 'Invalid request payload.' });
   }
 
-  let userContext = '';
-  if (userProfile) {
-    userContext = `\nPerfil del Usuario:\n- Nombre: ${userProfile.name}\n- Género: ${userProfile.gender}`;
-    if (userProfile.birthDate) {
-      const age = Math.floor((Date.now() - new Date(userProfile.birthDate).getTime()) / (365.25 * 24 * 60 * 60 * 1000));
-      userContext += `\n- Edad: ${age}`;
-    }
-    if (userProfile.personalContext) {
-      userContext += `\n\nCONTEXTO VITAL CRÍTICO DEL USUARIO (DEBES TENERLO EN CUENTA EN TU EMPATÍA Y CONSEJOS):\n"${userProfile.personalContext}"`;
-    }
-  }
-
+  const { messages, entries, userProfile } = parsedBody.data;
+  const userContext = formatUserProfileContext(userProfile, { includePersonalContext: true });
   const dynamicSystemPrompt = SYSTEM_PROMPT + userContext;
-
-  const { sanitizePII } = await import('./_lib/sanitize.js');
 
   try {
     const groq = new Groq({ apiKey: GROQ_API_KEY });
     
     // Truncate to the last 14 entries to avoid exceeding Groq's 8000 TPM limit
-    const recentEntries = (entries || []).slice(0, 14);
+    const recentEntries = entries.slice(0, 14);
     const journalContext = JSON.stringify(
-      recentEntries.map((e: any) => ({
-        date: new Date(e.createdAt).toISOString().split('T')[0],
-        transcript: sanitizePII(e.transcript),
-        analysis: e.analysis,
-      })),
+      recentEntries.map((e) => {
+        const sanitized = sanitizeEntryForPrompt(e);
+        const dateVal = e.createdAt ? new Date(e.createdAt) : e.date ? new Date(e.date) : new Date();
+        const isoDate = Number.isFinite(dateVal.getTime()) ? dateVal.toISOString().split('T')[0] : 'unknown';
+        return {
+          date: isoDate,
+          transcript: sanitized.transcript ?? '',
+          analysis: sanitized.analysis,
+        };
+      }),
       null,
       2
     );
@@ -149,8 +133,8 @@ export default async function handler(
     const finalSystemPrompt = dynamicSystemPrompt + "\n\nContexto del diario del usuario:\n" + journalContext;
 
     const groqMessages = [
-      { role: 'system', content: finalSystemPrompt },
-      ...messages.map((m: any) => ({
+      { role: 'system' as const, content: finalSystemPrompt },
+      ...messages.map((m) => ({
         role: m.role,
         content: sanitizePII(m.content),
       })),
@@ -181,7 +165,7 @@ export default async function handler(
           throw new Error('No JSON found');
         }
       } catch (innerE) {
-        return response.status(502).json({ error: 'The generated content was not valid JSON.', rawOutput: rawContent });
+        return response.status(502).json({ error: 'The generated content was not valid JSON.' });
       }
     }
     const validated = chatResponseSchema.safeParse(parsed);
@@ -195,7 +179,7 @@ export default async function handler(
 
     if (validated.data.recommendedExercises.length > 0) {
       const gifResults = await Promise.all(
-        validated.data.recommendedExercises.map(fetchExerciseGif)
+        validated.data.recommendedExercises.slice(0, 5).map(fetchExerciseGif)
       );
       const validGifs = gifResults.filter(Boolean);
 
@@ -208,7 +192,6 @@ export default async function handler(
       response: finalResponse,
     });
   } catch (error) {
-    const errMessage = error instanceof Error ? error.message : String(error);
-    return response.status(500).json({ error: `Chat completion failed: ${errMessage}` });
+    return response.status(500).json({ error: 'Chat completion failed. Please try again.' });
   }
 }

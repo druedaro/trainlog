@@ -1,13 +1,14 @@
 import { VercelRequest, VercelResponse } from '@vercel/node';
 import { adminDb, adminMessaging } from '../_lib/firebaseAdmin.js';
+import { verifyCronSecret } from '../_lib/auth.js';
 
 export default async function dailyReminder(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
 
-  if (
-    process.env.CRON_SECRET &&
-    req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`
-  ) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  if (!verifyCronSecret(req, res)) {
+    return;
   }
 
   try {

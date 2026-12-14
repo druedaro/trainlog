@@ -21,6 +21,7 @@ import {
 import { checkAchievements, ACHIEVEMENTS } from '@/lib/gamification';
 import { generateDiscover, generateExplore } from '@/lib/api';
 import { ArticleView } from '@/features/discover/ArticleView';
+import { sanitizeImageUrl } from '@/components/SafeMarkdown';
 import { vibrate } from '@/lib/vibrate';
 import type { DiscoverArticle, DiscoverDocument } from '@/types/discover';
 
@@ -640,7 +641,8 @@ export function DiscoverPage() {
                 color: 'text-muted-foreground',
               };
 
-              if (activeTab === 'explore' && article.imageUrl) {
+              const safeArticleImageUrl = sanitizeImageUrl(article.imageUrl);
+              if (activeTab === 'explore' && safeArticleImageUrl) {
                 return (
                   <button
                     key={article.id}
@@ -664,7 +666,7 @@ export function DiscoverPage() {
                       </p>
                     </div>
                     <div className="w-24 h-28 shrink-0 rounded-xl overflow-hidden bg-muted">
-                      <img src={article.imageUrl} alt="" className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" />
+                      <img src={safeArticleImageUrl} alt="" className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" />
                     </div>
                   </button>
                 );

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { ArrowLeft, Bookmark } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from '@/components/SafeMarkdown';
 import remarkGfm from 'remark-gfm';
 import { vibrate } from '@/lib/vibrate';
 import type { DiscoverArticle } from '@/types/discover';
@@ -91,7 +91,7 @@ export function ArticleView({ article, isSaved = false, onToggleSave, onBack }: 
           </div>
 
           <div className="prose-trainlog rounded-2xl border border-border/40 bg-card/50 p-5 backdrop-blur-sm overflow-x-auto">
-            <ReactMarkdown
+            <SafeMarkdown
               remarkPlugins={[remarkGfm]}
               components={{
                 h2: ({ node, ...props }) => (
@@ -135,7 +135,7 @@ export function ArticleView({ article, isSaved = false, onToggleSave, onBack }: 
               }}
             >
               {article.content}
-            </ReactMarkdown>
+            </SafeMarkdown>
           </div>
         </article>
       </main>

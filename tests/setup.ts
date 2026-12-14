@@ -1,5 +1,7 @@
 import '@testing-library/jest-dom';
 import { vi } from 'vitest';
 
-Object.defineProperty(window, 'scrollTo', { value: vi.fn(), writable: true });
-window.HTMLElement.prototype.scrollIntoView = vi.fn();
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'scrollTo', { value: vi.fn(), writable: true });
+  window.HTMLElement.prototype.scrollIntoView = vi.fn();
+}

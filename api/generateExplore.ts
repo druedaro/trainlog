@@ -1,6 +1,8 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Groq from 'groq-sdk';
 import { z } from 'zod';
+import { authenticateRequest } from './_lib/auth.js';
+import { generateExploreBodySchema, isSafeHttpsUrl } from './_lib/schemas.js';
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
@@ -79,30 +81,19 @@ export default async function handler(
     return response.status(405).json({ error: 'Method not allowed.' });
   }
 
-  const authHeader = request.headers.authorization;
-
-  if (!authHeader?.startsWith('Bearer ')) {
-    return response.status(401).json({ error: 'Authentication required.' });
-  }
-
-  const { verifyFirebaseToken } = await import('./_lib/verifyToken.js');
-  const decodedToken = await verifyFirebaseToken(authHeader.split('Bearer ')[1] ?? '');
-
-  if (!decodedToken) {
-    return response.status(401).json({ error: 'Unauthorized' });
-  }
-
-  const { checkRateLimit } = await import('./_lib/ratelimit.js');
-  const isAllowed = await checkRateLimit(decodedToken.uid);
-  if (!isAllowed) {
-    return response.status(429).json({ error: 'Too many requests. Please try again later.' });
-  }
+  const decodedToken = await authenticateRequest(request, response);
+  if (!decodedToken) return;
 
   if (!GROQ_API_KEY) {
     return response.status(500).json({ error: 'Analysis service is not configured.' });
   }
 
-  const { category } = request.body || {};
+  const parsedBody = generateExploreBodySchema.safeParse(request.body ?? {});
+  if (!parsedBody.success) {
+    return response.status(400).json({ error: 'Invalid category parameter.' });
+  }
+
+  const { category } = parsedBody.data;
 
   try {
     const groq = new Groq({ apiKey: GROQ_API_KEY });
@@ -149,22 +140,35 @@ export default async function handler(
       return response.status(502).json({ error: 'The generated content did not meet validation standards.' });
     }
 
-    const UNSPLASH_ACCESS_KEY = process.env.UNSPLASH_ACCESS_KEY || 'JM_DldTer7pAVMlERjx5H-bbTP_EgBemd9XhfZl7-2s';
+    const UNSPLASH_ACCESS_KEY = process.env.UNSPLASH_ACCESS_KEY;
 
     const enrichedArticles = await Promise.all(
       validated.data.articles.map(async (article) => {
         let imageUrl = `https://loremflickr.com/800/600/fitness,${encodeURIComponent(article.imageKeyword)}/all`;
-        try {
-          const res = await fetch(`https://api.unsplash.com/search/photos?query=${encodeURIComponent(article.imageKeyword + ' fitness')}&per_page=10&orientation=landscape&client_id=${UNSPLASH_ACCESS_KEY}`);
-          if (res.ok) {
-            const data = await res.json() as any;
-            if (data.results && data.results.length > 0) {
-              const randomIndex = Math.floor(Math.random() * data.results.length);
-              imageUrl = data.results[randomIndex].urls.regular;
+        if (UNSPLASH_ACCESS_KEY) {
+          try {
+            const res = await fetch(
+              `https://api.unsplash.com/search/photos?query=${encodeURIComponent(article.imageKeyword + ' fitness')}&per_page=10&orientation=landscape`,
+              {
+                headers: {
+                  Authorization: `Client-ID ${UNSPLASH_ACCESS_KEY}`,
+                },
+                signal: AbortSignal.timeout(3000),
+              },
+            );
+            if (res.ok) {
+              const data = await res.json() as any;
+              if (data.results && data.results.length > 0) {
+                const randomIndex = Math.floor(Math.random() * data.results.length);
+                const candidate = data.results[randomIndex]?.urls?.regular;
+                if (isSafeHttpsUrl(candidate)) {
+                  imageUrl = candidate;
+                }
+              }
             }
+          } catch {
+            // Fallback to loremflickr image URL
           }
-        } catch (e) {
-
         }
 
         return {
@@ -184,7 +188,7 @@ export default async function handler(
       updatedAt: Date.now(),
     });
   } catch (error) {
-    console.error('Error generating explore:', error);
-    return response.status(500).json({ error: 'Explore content generation failed.', details: String(error) });
+    console.error('Error generating explore');
+    return response.status(500).json({ error: 'Explore content generation failed.' });
   }
 }

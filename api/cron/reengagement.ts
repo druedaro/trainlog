@@ -1,16 +1,20 @@
 import { VercelRequest, VercelResponse } from '@vercel/node';
 import { adminDb, adminMessaging } from '../_lib/firebaseAdmin.js';
+import { verifyCronSecret } from '../_lib/auth.js';
+import { stripPromptControlChars } from '../_lib/schemas.js';
+import { sanitizePII } from '../_lib/sanitize.js';
 import Groq from 'groq-sdk';
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 const groq = GROQ_API_KEY ? new Groq({ apiKey: GROQ_API_KEY }) : null;
 
 export default async function reengagement(req: VercelRequest, res: VercelResponse) {
-  if (
-    process.env.CRON_SECRET &&
-    req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`
-  ) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  if (!verifyCronSecret(req, res)) {
+    return;
   }
 
   if (!groq) {
@@ -30,10 +34,12 @@ export default async function reengagement(req: VercelRequest, res: VercelRespon
     for (const userDoc of usersSnapshot.docs) {
       const userId = userDoc.id;
       const userData = userDoc.data();
-      const displayName = userData.displayName || 'atleta';
-      const gender = userData.gender || 'masculino';
-      const age = userData.age || 30;
-      const personalContext = userData.personalContext;
+      const displayName = stripPromptControlChars(sanitizePII(String(userData.displayName || 'atleta'))).slice(0, 50) || 'atleta';
+      const gender = stripPromptControlChars(String(userData.gender || 'masculino')).slice(0, 30);
+      const age = typeof userData.age === 'number' ? userData.age : 30;
+      const personalContext = userData.personalContext
+        ? stripPromptControlChars(sanitizePII(String(userData.personalContext))).slice(0, 400)
+        : undefined;
       const trainingDays = userData.trainingDays || [0, 1, 2, 3, 4, 5, 6];
       const todayDayOfWeek = today.getDay();
       

@@ -1,6 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Groq from 'groq-sdk';
 import { z } from 'zod';
+import { authenticateRequest } from './_lib/auth.js';
+import {
+  formatUserProfileContext,
+  generateDiscoverBodySchema,
+  isSafeHttpsUrl,
+  sanitizeEntryForPrompt,
+} from './_lib/schemas.js';
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
@@ -84,7 +91,7 @@ async function fetchWithTimeout(url: string, options: RequestInit, timeout: numb
 
 async function fetchExerciseGif(exercise: { englishName: string }): Promise<string | null> {
   const standardName = exercise.englishName.split(' ').map((word: string) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
-  const UNSPLASH_ACCESS_KEY = process.env.UNSPLASH_ACCESS_KEY || 'JM_DldTer7pAVMlERjx5H-bbTP_EgBemd9XhfZl7-2s';
+  const UNSPLASH_ACCESS_KEY = process.env.UNSPLASH_ACCESS_KEY;
 
   try {
     const dbRes = await fetchWithTimeout(
@@ -112,7 +119,10 @@ async function fetchExerciseGif(exercise: { englishName: string }): Promise<stri
         }
 
         const gifUrl = bestMatch.gifUrl;
-        
+        if (!isSafeHttpsUrl(gifUrl)) {
+          throw new Error(`Unsafe gifUrl for ${exercise.englishName}`);
+        }
+
         const pingRes = await fetchWithTimeout(gifUrl, { method: 'HEAD' }, 600);
         if (pingRes.ok) {
           const proxyUrl = `/api/proxy-image?url=${encodeURIComponent(gifUrl)}`;
@@ -125,10 +135,18 @@ async function fetchExerciseGif(exercise: { englishName: string }): Promise<stri
     console.warn(`ExerciseDB or Ping failed for ${exercise.englishName}, falling back to Unsplash.`);
   }
 
+  if (!UNSPLASH_ACCESS_KEY) {
+    return null;
+  }
+
   try {
     const unsplashRes = await fetchWithTimeout(
-      `https://api.unsplash.com/search/photos?query=${encodeURIComponent(exercise.englishName + ' exercise')}&per_page=1&orientation=landscape&client_id=${UNSPLASH_ACCESS_KEY}`,
-      {},
+      `https://api.unsplash.com/search/photos?query=${encodeURIComponent(exercise.englishName + ' exercise')}&per_page=1&orientation=landscape`,
+      {
+        headers: {
+          Authorization: `Client-ID ${UNSPLASH_ACCESS_KEY}`,
+        },
+      },
       1500
     );
 
@@ -136,11 +154,13 @@ async function fetchExerciseGif(exercise: { englishName: string }): Promise<stri
       const data = await unsplashRes.json() as any;
       if (data.results && data.results.length > 0) {
         const imageUrl = data.results[0].urls.regular;
-        return `\n**${standardName}**\n![${standardName}](${imageUrl})\n`;
+        if (isSafeHttpsUrl(imageUrl)) {
+          return `\n**${standardName}**\n![${standardName}](${imageUrl})\n`;
+        }
       }
     }
   } catch (e) {
-    console.warn(`Unsplash fallback failed for ${exercise.englishName}:`, e);
+    console.warn(`Unsplash fallback failed for ${exercise.englishName}`);
   }
 
   return null;
@@ -154,51 +174,26 @@ export default async function handler(
     return response.status(405).json({ error: 'Method not allowed.' });
   }
 
-  const authHeader = request.headers.authorization;
-
-  if (!authHeader?.startsWith('Bearer ')) {
-    return response.status(401).json({ error: 'Authentication required.' });
-  }
-
-  const { verifyFirebaseToken } = await import('./_lib/verifyToken.js');
-  const decodedToken = await verifyFirebaseToken(authHeader.split('Bearer ')[1] ?? '');
-
-  if (!decodedToken) {
-    return response.status(401).json({ error: 'Unauthorized' });
-  }
-
-  const { checkRateLimit } = await import('./_lib/ratelimit.js');
-  const isAllowed = await checkRateLimit(decodedToken.uid);
-  if (!isAllowed) {
-    return response.status(429).json({ error: 'Too many requests. Please try again later.' });
-  }
+  const decodedToken = await authenticateRequest(request, response);
+  if (!decodedToken) return;
 
   if (!GROQ_API_KEY) {
     return response.status(500).json({ error: 'Analysis service is not configured.' });
   }
 
-  const { entries, userProfile } = request.body as any;
-
-  if (!entries || !Array.isArray(entries) || entries.length === 0) {
-    return response.status(400).json({ error: 'At least one entry is required.' });
+  const parsedBody = generateDiscoverBodySchema.safeParse(request.body);
+  if (!parsedBody.success) {
+    return response.status(400).json({ error: 'At least one valid entry is required.' });
   }
 
-  let userContext = '';
-  if (userProfile) {
-    userContext = `\nUser Profile:\n- Name: ${userProfile.name}\n- Gender: ${userProfile.gender}`;
-    if (userProfile.birthDate) {
-      const age = Math.floor((Date.now() - new Date(userProfile.birthDate).getTime()) / (365.25 * 24 * 60 * 60 * 1000));
-      userContext += `\n- Age: ${age}`;
-    }
-    userContext += `\nAddress the user by their name in the articles.`;
-  }
-
+  const { entries, userProfile } = parsedBody.data;
+  const userContext = formatUserProfileContext(userProfile, { includeAddressInstruction: true });
   const dynamicSystemPrompt = SYSTEM_PROMPT + userContext;
 
   try {
     const groq = new Groq({ apiKey: GROQ_API_KEY });
 
-    const payload = JSON.stringify({ entries }, null, 2);
+    const payload = JSON.stringify({ entries: entries.map(sanitizeEntryForPrompt) }, null, 2);
 
     
     
@@ -235,8 +230,6 @@ export default async function handler(
 
     const enrichedArticles = await Promise.all(
       validated.data.articles.map(async (article) => {
-        let enrichedContent = article.content;
-
         // Sanitize: Strip any hallucinated markdown images like ![alt](url) from the text first
         let safeContent = article.content.replace(/!\[.*?\]\(.*?\)/g, '');
 
@@ -267,7 +260,7 @@ export default async function handler(
       updatedAt: Date.now(),
     });
   } catch (error) {
-    console.error('Error generating discover:', error);
-    return response.status(500).json({ error: 'Discover content generation failed.', details: String(error) });
+    console.error('Error generating discover');
+    return response.status(500).json({ error: 'Discover content generation failed.' });
   }
 }
